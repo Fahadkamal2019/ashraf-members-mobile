@@ -94,6 +94,20 @@ class _DuesScreenState extends ConsumerState<DuesScreen> with WidgetsBindingObse
               ),
             );
           }
+          // Already renewed as far as allowed (next year at most) - e.g. a member who registered in
+          // December, whose first renewal year is two years out. Showing the form would only fail
+          // at checkout with "invalid_years".
+          if (summary.maxYearsToRenew <= 0) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text(
+                  'تم تجديد اشتراكك حتى أقصى سنة متاحة، لا يمكن التجديد لسنوات إضافية الآن.',
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            );
+          }
           final maxYears = summary.maxYearsToRenew.clamp(1, 40);
           if (_years > maxYears) _years = maxYears;
           final total = (summary.perYearFee * _years) + summary.renewalCardFee + summary.electronicServicesFee;
