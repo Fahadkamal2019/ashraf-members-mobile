@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/api_exception.dart';
 import '../../core/providers.dart';
 import '../../models/checkout_result.dart';
+import '../../models/dues_shipment.dart';
 import '../../models/dues_summary.dart';
 
 class DuesService {
@@ -49,9 +50,42 @@ class DuesService {
       throw ApiException.fromDioError(e);
     }
   }
+
+  Future<DuesShipment> getShipment() async {
+    try {
+      final response = await _dio.get('/api/dues/shipment');
+      return DuesShipment.fromJson(response.data as Map<String, dynamic>);
+    } on DioException catch (e) {
+      throw ApiException.fromDioError(e);
+    }
+  }
+
+  // Asks for the renewal's membership card to be mailed (also used to re-request after staff marked a
+  // previous request "not sent"). Returns the refreshed shipment state.
+  Future<DuesShipment> requestShipment(int paymentId, String address) async {
+    try {
+      final response = await _dio.post('/api/dues/shipment', data: {
+        'paymentId': paymentId,
+        'address': address,
+      });
+      return DuesShipment.fromJson(response.data as Map<String, dynamic>);
+    } on DioException catch (e) {
+      throw ApiException.fromDioError(e);
+    }
+  }
 }
 
 final duesServiceProvider = Provider<DuesService>((ref) => DuesService(ref.watch(dioProvider)));
+
+// Null when the server has no shipment endpoint yet (an older server) or it can't be reached - the
+// shipping panel is then simply not shown, instead of breaking the renewal screen.
+final duesShipmentProvider = FutureProvider.autoDispose<DuesShipment?>((ref) async {
+  try {
+    return await ref.watch(duesServiceProvider).getShipment();
+  } on ApiException {
+    return null;
+  }
+});
 
 final duesSummaryProvider = FutureProvider.autoDispose<DuesSummary>((ref) {
   return ref.watch(duesServiceProvider).getSummary();

@@ -4,6 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/api_exception.dart';
 import '../../core/app_theme.dart';
+import '../../models/dues_shipment.dart';
 import '../../models/dues_summary.dart';
 import 'dues_service.dart';
 
@@ -52,6 +53,7 @@ class _DuesScreenState extends ConsumerState<DuesScreen> with WidgetsBindingObse
       if (!mounted) return;
       if (status.isPaid) {
         ref.invalidate(duesSummaryProvider);
+        ref.invalidate(duesShipmentProvider);
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('تم الدفع بنجاح، تم تجديد اشتراكك'), backgroundColor: AppColors.green));
       } else if (status.isFailed) {
@@ -112,14 +114,20 @@ class _DuesScreenState extends ConsumerState<DuesScreen> with WidgetsBindingObse
           // December, whose first renewal year is two years out. Showing the form would only fail
           // at checkout with "invalid_years".
           if (summary.maxYearsToRenew <= 0) {
-            return Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Text(
-                  'تم تجديد اشتراكك حتى أقصى سنة متاحة، لا يمكن التجديد لسنوات إضافية الآن.',
-                  textAlign: TextAlign.center,
+            // The shipping panel still shows here: this is exactly where a member lands right after
+            // paying, and it is where they ask for / track the card.
+            return ListView(
+              padding: const EdgeInsets.all(20),
+              children: [
+                const _ShipmentCard(),
+                const Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Text(
+                    'تم تجديد اشتراكك حتى أقصى سنة متاحة، لا يمكن التجديد لسنوات إضافية الآن.',
+                    textAlign: TextAlign.center,
+                  ),
                 ),
-              ),
+              ],
             );
           }
           final maxYears = summary.maxYearsToRenew.clamp(1, 40);
@@ -131,6 +139,7 @@ class _DuesScreenState extends ConsumerState<DuesScreen> with WidgetsBindingObse
           return ListView(
             padding: const EdgeInsets.all(20),
             children: [
+              const _ShipmentCard(),
               Card(
                 child: Padding(
                   padding: const EdgeInsets.all(16),
@@ -242,4 +251,139 @@ class _DuesScreenState extends ConsumerState<DuesScreen> with WidgetsBindingObse
           ],
         ),
       );
+}
+
+/// Shipping of the newest paid renewal's membership card: request it, follow its status, see the
+/// tracking number, or ask again when staff marked it "not sent" - the same panel the web portal's
+/// renewal page has. Hidden when there is no paid renewal yet or the server has no shipment endpoint.
+class _ShipmentCard extends ConsumerStatefulWidget {
+  const _ShipmentCard();
+
+  @override
+  ConsumerState<_ShipmentCard> createState() => _ShipmentCardState();
+}
+
+class _ShipmentCardState extends ConsumerState<_ShipmentCard> {
+  final _addressController = TextEditingController();
+  bool _addressPrefilled = false;
+  bool _isSending = false;
+
+  @override
+  void dispose() {
+    _addressController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _request(DuesShipment shipment) async {
+    final address = _addressController.text.trim();
+    if (address.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('العنوان مطلوب لإرسال البطاقة')));
+      return;
+    }
+    setState(() => _isSending = true);
+    try {
+      await ref.read(duesServiceProvider).requestShipment(shipment.paymentId!, address);
+      ref.invalidate(duesShipmentProvider);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('تم استلام طلب الشحن، وستظهر حالته هنا بمجرد تحديثها من النقابة'),
+          backgroundColor: AppColors.green,
+        ));
+      }
+    } on ApiException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    } finally {
+      if (mounted) setState(() => _isSending = false);
+    }
+  }
+
+  Widget _requestForm(DuesShipment shipment, String buttonLabel) {
+    // Pre-fill once with the address on file, so the member only types if it needs changing.
+    if (!_addressPrefilled) {
+      _addressController.text = shipment.memberAddress ?? '';
+      _addressPrefilled = true;
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          controller: _addressController,
+          decoration: const InputDecoration(labelText: 'عنوان الشحن', hintText: 'اكتب عنوان الاستلام بالتفصيل'),
+          minLines: 2,
+          maxLines: 3,
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton(
+          onPressed: _isSending ? null : () => _request(shipment),
+          child: _isSending
+              ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(strokeWidth: 2))
+              : Text(buttonLabel),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final shipment = ref.watch(duesShipmentProvider).valueOrNull;
+    if (shipment == null || !shipment.hasPaidRenewal || shipment.paymentId == null) {
+      return const SizedBox.shrink();
+    }
+
+    final Widget body;
+    if (shipment.isSent) {
+      body = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('تم الإرسال', style: TextStyle(color: AppColors.green, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 6),
+          Text('رقم الشحنة: ${shipment.trackingNumber ?? '-'}', style: const TextStyle(fontWeight: FontWeight.bold)),
+        ],
+      );
+    } else if (shipment.isPending) {
+      body = const Text('تم استلام طلب الشحن، وستظهر حالته هنا بمجرد تحديثها من النقابة');
+    } else if (shipment.isNotSent) {
+      body = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text('لم يتم الإرسال', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          _requestForm(shipment, 'إعادة طلب الشحن'),
+        ],
+      );
+    } else if (shipment.deliveryMethod == 'mail') {
+      // Chose mail delivery when paying: the request is raised automatically once the payment is
+      // confirmed, which can take a moment - no form, just a way to refresh.
+      body = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text('سيتم تسجيل طلب الشحن تلقائياً بعد تأكيد الدفع'),
+          const SizedBox(height: 8),
+          OutlinedButton(
+            onPressed: () => ref.invalidate(duesShipmentProvider),
+            child: const Text('تحديث'),
+          ),
+        ],
+      );
+    } else {
+      body = _requestForm(shipment, 'اطلب شحن البطاقة');
+    }
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 16),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('شحن بطاقة العضوية', style: TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 10),
+            body,
+          ],
+        ),
+      ),
+    );
+  }
 }
