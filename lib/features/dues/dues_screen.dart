@@ -17,6 +17,8 @@ class DuesScreen extends ConsumerStatefulWidget {
 class _DuesScreenState extends ConsumerState<DuesScreen> with WidgetsBindingObserver {
   int _years = 1;
   String _paymentMethod = 'card';
+  String _deliveryMethod = 'pickup';
+  final _addressController = TextEditingController();
   bool _isPaying = false;
   int? _pendingTransactionId;
 
@@ -29,6 +31,7 @@ class _DuesScreenState extends ConsumerState<DuesScreen> with WidgetsBindingObse
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _addressController.dispose();
     super.dispose();
   }
 
@@ -61,9 +64,20 @@ class _DuesScreenState extends ConsumerState<DuesScreen> with WidgetsBindingObse
   }
 
   Future<void> _pay(DuesSummary summary) async {
+    final delivery = summary.supportsDelivery;
+    if (delivery && _deliveryMethod == 'mail' && _addressController.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('العنوان مطلوب عند اختيار الإرسال بالبريد')));
+      return;
+    }
+
     setState(() => _isPaying = true);
     try {
-      final checkout = await ref.read(duesServiceProvider).createCheckout(_years, _paymentMethod);
+      final checkout = await ref.read(duesServiceProvider).createCheckout(
+            _years,
+            _paymentMethod,
+            deliveryMethod: delivery ? _deliveryMethod : null,
+            deliveryAddress: delivery && _deliveryMethod == 'mail' ? _addressController.text.trim() : null,
+          );
       _pendingTransactionId = checkout.transactionId;
       final uri = Uri.parse(checkout.checkoutUrl);
       await launchUrl(uri, mode: LaunchMode.externalApplication);
@@ -110,7 +124,10 @@ class _DuesScreenState extends ConsumerState<DuesScreen> with WidgetsBindingObse
           }
           final maxYears = summary.maxYearsToRenew.clamp(1, 40);
           if (_years > maxYears) _years = maxYears;
-          final total = (summary.perYearFee * _years) + summary.renewalCardFee + summary.electronicServicesFee;
+          final delivery = summary.supportsDelivery;
+          final servicesFee = delivery ? summary.serviceFee! : summary.electronicServicesFee;
+          final shippingFee = delivery && _deliveryMethod == 'mail' ? summary.shippingFee! : 0.0;
+          final total = (summary.perYearFee * _years) + summary.renewalCardFee + servicesFee + shippingFee;
           return ListView(
             padding: const EdgeInsets.all(20),
             children: [
@@ -143,6 +160,31 @@ class _DuesScreenState extends ConsumerState<DuesScreen> with WidgetsBindingObse
                   ),
                 ],
               ),
+              if (delivery) ...[
+                const SizedBox(height: 20),
+                const Text('طريقة استلام البطاقة', style: TextStyle(fontWeight: FontWeight.bold)),
+                RadioListTile<String>(
+                  title: const Text('استلام من المقر'),
+                  value: 'pickup',
+                  groupValue: _deliveryMethod,
+                  onChanged: (v) => setState(() => _deliveryMethod = v!),
+                ),
+                RadioListTile<String>(
+                  title: Text('إرسال بالبريد (+${summary.shippingFee!.toStringAsFixed(0)} جنيه)'),
+                  value: 'mail',
+                  groupValue: _deliveryMethod,
+                  onChanged: (v) => setState(() => _deliveryMethod = v!),
+                ),
+                if (_deliveryMethod == 'mail') ...[
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _addressController,
+                    decoration: const InputDecoration(labelText: 'العنوان', hintText: 'اكتب عنوان الإرسال بالتفصيل'),
+                    minLines: 2,
+                    maxLines: 3,
+                  ),
+                ],
+              ],
               const SizedBox(height: 20),
               Card(
                 color: AppColors.greenLight,
@@ -154,7 +196,8 @@ class _DuesScreenState extends ConsumerState<DuesScreen> with WidgetsBindingObse
                       _row('رسوم التجديد (${summary.perYearFee.toStringAsFixed(0)} × $_years)',
                           (summary.perYearFee * _years).toStringAsFixed(0)),
                       _row('رسوم بطاقة العضوية', summary.renewalCardFee.toStringAsFixed(0)),
-                      _row('رسوم الخدمات الإلكترونية', summary.electronicServicesFee.toStringAsFixed(0)),
+                      _row('رسوم الخدمات الإلكترونية', servicesFee.toStringAsFixed(0)),
+                      if (shippingFee > 0) _row('رسوم الشحن', shippingFee.toStringAsFixed(0)),
                       const Divider(),
                       _row('الإجمالي', '${total.toStringAsFixed(0)} جنيه', bold: true),
                     ],

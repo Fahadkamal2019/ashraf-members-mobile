@@ -20,11 +20,20 @@ class DuesService {
     }
   }
 
-  Future<CheckoutResult> createCheckout(int yearsToRenew, String paymentMethod) async {
+  // deliveryMethod ('pickup' | 'mail') is sent only when the server supports it (see
+  // DuesSummary.supportsDelivery); leaving it out keeps the legacy flat-fee behaviour.
+  Future<CheckoutResult> createCheckout(
+    int yearsToRenew,
+    String paymentMethod, {
+    String? deliveryMethod,
+    String? deliveryAddress,
+  }) async {
     try {
       final response = await _dio.post('/api/dues/checkout', data: {
         'yearsToRenew': yearsToRenew,
         'paymentMethod': paymentMethod,
+        if (deliveryMethod != null) 'deliveryMethod': deliveryMethod,
+        if (deliveryMethod == 'mail' && deliveryAddress != null) 'deliveryAddress': deliveryAddress,
       });
       return CheckoutResult.fromJson(response.data as Map<String, dynamic>);
     } on DioException catch (e) {

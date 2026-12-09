@@ -10,6 +10,8 @@ class DuesSummary {
     required this.electronicServicesFee,
     required this.suggestedTotalDue,
     required this.maxYearsToRenew,
+    this.serviceFee,
+    this.shippingFee,
   });
 
   // False (with blockedMessage set) for a non-Egyptian member, who must renew in person instead.
@@ -24,6 +26,14 @@ class DuesSummary {
   final double suggestedTotalDue;
   final int maxYearsToRenew;
 
+  // Newer server: services fee (100) + shipping fee (100, only for mail delivery), the same model as
+  // the web portal. Null against an older server, which only knows the flat electronicServicesFee -
+  // then the screen offers no delivery choice and behaves as before.
+  final double? serviceFee;
+  final double? shippingFee;
+
+  bool get supportsDelivery => serviceFee != null && shippingFee != null;
+
   factory DuesSummary.fromJson(Map<String, dynamic> json) => DuesSummary(
         available: json['available'] as bool,
         blockedMessage: json['blockedMessage'] as String?,
@@ -35,5 +45,14 @@ class DuesSummary {
         electronicServicesFee: (json['electronicServicesFee'] as num).toDouble(),
         suggestedTotalDue: (json['suggestedTotalDue'] as num).toDouble(),
         maxYearsToRenew: json['maxYearsToRenew'] as int,
+        serviceFee: _positiveOrNull(json['serviceFee']),
+        shippingFee: _positiveOrNull(json['shippingFee']),
       );
+
+  // The server sends 0 for fields it has no value for (e.g. the non-Egyptian "blocked" response), and an
+  // older server omits them: treat both as "not provided".
+  static double? _positiveOrNull(dynamic value) {
+    final v = (value as num?)?.toDouble();
+    return (v == null || v <= 0) ? null : v;
+  }
 }
