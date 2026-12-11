@@ -19,6 +19,7 @@ class _DuesScreenState extends ConsumerState<DuesScreen> with WidgetsBindingObse
   int _years = 1;
   String _paymentMethod = 'card';
   String _deliveryMethod = 'pickup';
+  String _deliveryZone = 'cairo'; // 'cairo' | 'outside' - only matters for mail delivery
   final _addressController = TextEditingController();
   bool _isPaying = false;
   int? _pendingTransactionId;
@@ -79,6 +80,7 @@ class _DuesScreenState extends ConsumerState<DuesScreen> with WidgetsBindingObse
             _paymentMethod,
             deliveryMethod: delivery ? _deliveryMethod : null,
             deliveryAddress: delivery && _deliveryMethod == 'mail' ? _addressController.text.trim() : null,
+            deliveryZone: delivery && _deliveryMethod == 'mail' && summary.supportsShippingZones ? _deliveryZone : null,
           );
       _pendingTransactionId = checkout.transactionId;
       final uri = Uri.parse(checkout.checkoutUrl);
@@ -134,7 +136,7 @@ class _DuesScreenState extends ConsumerState<DuesScreen> with WidgetsBindingObse
           if (_years > maxYears) _years = maxYears;
           final delivery = summary.supportsDelivery;
           final servicesFee = delivery ? summary.serviceFee! : summary.electronicServicesFee;
-          final shippingFee = delivery && _deliveryMethod == 'mail' ? summary.shippingFee! : 0.0;
+          final shippingFee = delivery && _deliveryMethod == 'mail' ? summary.shippingFeeForZone(_deliveryZone) : 0.0;
           final total = (summary.perYearFee * _years) + summary.renewalCardFee + servicesFee + shippingFee;
           return ListView(
             padding: const EdgeInsets.all(20),
@@ -179,11 +181,29 @@ class _DuesScreenState extends ConsumerState<DuesScreen> with WidgetsBindingObse
                   onChanged: (v) => setState(() => _deliveryMethod = v!),
                 ),
                 RadioListTile<String>(
-                  title: Text('إرسال بالبريد (+${summary.shippingFee!.toStringAsFixed(0)} جنيه)'),
+                  title: Text(summary.supportsShippingZones
+                      ? 'إرسال بالبريد (رسوم الشحن بحسب المنطقة)'
+                      : 'إرسال بالبريد (+${summary.shippingFee!.toStringAsFixed(0)} جنيه)'),
                   value: 'mail',
                   groupValue: _deliveryMethod,
                   onChanged: (v) => setState(() => _deliveryMethod = v!),
                 ),
+                if (_deliveryMethod == 'mail' && summary.supportsShippingZones) ...[
+                  const SizedBox(height: 4),
+                  const Text('منطقة الشحن', style: TextStyle(fontWeight: FontWeight.bold)),
+                  RadioListTile<String>(
+                    title: Text('داخل القاهرة (${summary.shippingFee!.toStringAsFixed(0)} جنيه)'),
+                    value: 'cairo',
+                    groupValue: _deliveryZone,
+                    onChanged: (v) => setState(() => _deliveryZone = v!),
+                  ),
+                  RadioListTile<String>(
+                    title: Text('خارج القاهرة (${summary.shippingFeeOutsideCairo!.toStringAsFixed(0)} جنيه)'),
+                    value: 'outside',
+                    groupValue: _deliveryZone,
+                    onChanged: (v) => setState(() => _deliveryZone = v!),
+                  ),
+                ],
                 if (_deliveryMethod == 'mail') ...[
                   const SizedBox(height: 8),
                   TextField(
@@ -263,15 +283,111 @@ class _ShipmentCard extends ConsumerStatefulWidget {
   ConsumerState<_ShipmentCard> createState() => _ShipmentCardState();
 }
 
-class _ShipmentCardState extends ConsumerState<_ShipmentCard> {
+class _ShipmentCardState extends ConsumerState<_ShipmentCard> with WidgetsBindingObserver {
   final _addressController = TextEditingController();
   bool _addressPrefilled = false;
   bool _isSending = false;
+  String _zone = 'cairo';
+  String _payMethod = 'card';
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _addressController.dispose();
     super.dispose();
+  }
+
+  // Back from the payment page (shipping is paid in the external browser): refresh, so the request shows
+  // up as soon as the payment has been confirmed.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      ref.invalidate(duesShipmentProvider);
+    }
+  }
+
+  // A renewal paid without delivery: shipping is bought separately ("طلب شحن"), paid like any order, and the
+  // shipping request is created automatically once that payment is confirmed.
+  Future<void> _orderAndPay(DuesShipment shipment) async {
+    final address = _addressController.text.trim();
+    if (address.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('العنوان مطلوب لإرسال البطاقة')));
+      return;
+    }
+    setState(() => _isSending = true);
+    try {
+      final checkout = await ref.read(duesServiceProvider).orderShipment(shipment.paymentId!, _zone, address, _payMethod);
+      await launchUrl(Uri.parse(checkout.checkoutUrl), mode: LaunchMode.externalApplication);
+    } on ApiException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    } finally {
+      if (mounted) setState(() => _isSending = false);
+    }
+  }
+
+  Widget _payForShippingForm(DuesShipment shipment, DuesSummary summary) {
+    if (!_addressPrefilled) {
+      _addressController.text = shipment.memberAddress ?? '';
+      _addressPrefilled = true;
+    }
+    final fee = summary.shippingFeeForZone(_zone);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text('اخترت الاستلام من المقر. يمكنك طلب شحن البطاقة بالبريد مقابل رسوم الشحن، وتظهر لك فاتورة بخدمة "طلب شحن" بعد الدفع.'),
+        const SizedBox(height: 8),
+        RadioListTile<String>(
+          dense: true,
+          title: Text('داخل القاهرة (${summary.shippingFee!.toStringAsFixed(0)} جنيه)'),
+          value: 'cairo',
+          groupValue: _zone,
+          onChanged: (v) => setState(() => _zone = v!),
+        ),
+        RadioListTile<String>(
+          dense: true,
+          title: Text('خارج القاهرة (${summary.shippingFeeOutsideCairo!.toStringAsFixed(0)} جنيه)'),
+          value: 'outside',
+          groupValue: _zone,
+          onChanged: (v) => setState(() => _zone = v!),
+        ),
+        TextField(
+          controller: _addressController,
+          decoration: const InputDecoration(labelText: 'عنوان الشحن', hintText: 'اكتب عنوان الاستلام بالتفصيل'),
+          minLines: 2,
+          maxLines: 3,
+        ),
+        const SizedBox(height: 8),
+        RadioListTile<String>(
+          dense: true,
+          title: const Text('بطاقة ائتمان / خصم'),
+          value: 'card',
+          groupValue: _payMethod,
+          onChanged: (v) => setState(() => _payMethod = v!),
+        ),
+        RadioListTile<String>(
+          dense: true,
+          title: const Text('رقم مرجعي فوري (ادفع لاحقاً في أي منفذ)'),
+          value: 'fawry_refno',
+          groupValue: _payMethod,
+          onChanged: (v) => setState(() => _payMethod = v!),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton(
+          onPressed: _isSending ? null : () => _orderAndPay(shipment),
+          child: _isSending
+              ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(strokeWidth: 2))
+              : Text('اطلب الشحن وادفع (${fee.toStringAsFixed(0)} جنيه)'),
+        ),
+      ],
+    );
   }
 
   Future<void> _request(DuesShipment shipment) async {
@@ -368,7 +484,12 @@ class _ShipmentCardState extends ConsumerState<_ShipmentCard> {
         ],
       );
     } else {
-      body = _requestForm(shipment, 'اطلب شحن البطاقة');
+      // Paid without delivery (or an older renewal): on a server that prices shipping by zone the
+      // member buys the shipping; against an older server the free request form is kept as before.
+      final summary = ref.watch(duesSummaryProvider).valueOrNull;
+      body = (summary != null && summary.supportsShippingZones)
+          ? _payForShippingForm(shipment, summary)
+          : _requestForm(shipment, 'اطلب شحن البطاقة');
     }
 
     return Card(

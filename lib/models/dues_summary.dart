@@ -12,6 +12,7 @@ class DuesSummary {
     required this.maxYearsToRenew,
     this.serviceFee,
     this.shippingFee,
+    this.shippingFeeOutsideCairo,
   });
 
   // False (with blockedMessage set) for a non-Egyptian member, who must renew in person instead.
@@ -32,7 +33,16 @@ class DuesSummary {
   final double? serviceFee;
   final double? shippingFee;
 
+  // Shipping outside Cairo (150) - shippingFee is the inside-Cairo fee (100). Null against a server that
+  // doesn't price by zone yet; then there is a single shipping fee and no zone choice.
+  final double? shippingFeeOutsideCairo;
+
   bool get supportsDelivery => serviceFee != null && shippingFee != null;
+  bool get supportsShippingZones => supportsDelivery && shippingFeeOutsideCairo != null;
+
+  // 'cairo' | 'outside'. Falls back to the single shipping fee for an older server.
+  double shippingFeeForZone(String zone) =>
+      (zone == 'outside' ? shippingFeeOutsideCairo : null) ?? shippingFee ?? 0.0;
 
   factory DuesSummary.fromJson(Map<String, dynamic> json) => DuesSummary(
         available: json['available'] as bool,
@@ -47,6 +57,7 @@ class DuesSummary {
         maxYearsToRenew: json['maxYearsToRenew'] as int,
         serviceFee: _positiveOrNull(json['serviceFee']),
         shippingFee: _positiveOrNull(json['shippingFee']),
+        shippingFeeOutsideCairo: _positiveOrNull(json['shippingFeeOutsideCairo']),
       );
 
   // The server sends 0 for fields it has no value for (e.g. the non-Egyptian "blocked" response), and an

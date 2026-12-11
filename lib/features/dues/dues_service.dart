@@ -28,6 +28,7 @@ class DuesService {
     String paymentMethod, {
     String? deliveryMethod,
     String? deliveryAddress,
+    String? deliveryZone,
   }) async {
     try {
       final response = await _dio.post('/api/dues/checkout', data: {
@@ -35,6 +36,8 @@ class DuesService {
         'paymentMethod': paymentMethod,
         if (deliveryMethod != null) 'deliveryMethod': deliveryMethod,
         if (deliveryMethod == 'mail' && deliveryAddress != null) 'deliveryAddress': deliveryAddress,
+        // 'cairo' | 'outside' - the server prices shipping 100 / 150 by it (a missing zone counts as Cairo).
+        if (deliveryMethod == 'mail' && deliveryZone != null) 'deliveryZone': deliveryZone,
       });
       return CheckoutResult.fromJson(response.data as Map<String, dynamic>);
     } on DioException catch (e) {
@@ -55,6 +58,22 @@ class DuesService {
     try {
       final response = await _dio.get('/api/dues/shipment');
       return DuesShipment.fromJson(response.data as Map<String, dynamic>);
+    } on DioException catch (e) {
+      throw ApiException.fromDioError(e);
+    }
+  }
+
+  // Buys shipping ("طلب شحن") for a renewal that was paid without delivery. Returns a checkout to pay; the
+  // shipping request is raised automatically once that payment is confirmed.
+  Future<CheckoutResult> orderShipment(int paymentId, String zone, String address, String paymentMethod) async {
+    try {
+      final response = await _dio.post('/api/dues/shipment-order', data: {
+        'paymentId': paymentId,
+        'deliveryZone': zone,
+        'address': address,
+        'paymentMethod': paymentMethod,
+      });
+      return CheckoutResult.fromJson(response.data as Map<String, dynamic>);
     } on DioException catch (e) {
       throw ApiException.fromDioError(e);
     }
